@@ -208,7 +208,7 @@
         .mini-card.completed {
             background-color: var(--completed-bg);
             border-color: #1e293b;
-            opacity: 0.35;
+            opacity: 0.45; /* Légèrement plus visible pour continuer à lire les chiffres */
         }
         
         .mini-card.next-target {
@@ -275,6 +275,8 @@
             <option value="2000">Obj: 2000m</option>
             <option value="3000">Obj: 3000m</option>
             <option value="5000">Obj: 5000m</option>
+            <option value="10000">Obj: 10000m</option>
+            <option value="infinity">Illimité</option>
         </select>
     </div>
     
@@ -303,7 +305,7 @@
             </thead>
             <tbody id="masterLogList"></tbody>
         </table>
-        <button id="exportBtn" onclick="exportCSV()">Exporter en CSV</button>
+        <button id="exportBtn" onclick="handleExport()">Exporter en CSV</button>
     </div>
 
     <script>
@@ -343,7 +345,7 @@
         }
 
         function calculatePace(timeMs, distanceMeters) {
-            if (timeMs < 3000) return { text: "---", html: `---` }; 
+            if (timeMs < 3000 || distanceMeters === 0) return { text: "---", html: `---` };
             let timeMin = timeMs / 60000;
             let distanceKm = distanceMeters / 1000;
             let paceDecimal = timeMin / distanceKm;
@@ -378,11 +380,13 @@
                 
                 let gridStyle = r.gridVisible ? "display: grid;" : "display: none;";
                 let toggleText = r.gridVisible ? "▲ Cacher Allures" : "▼ Voir Allures";
+
+                let projText = targetDistConfig.value === 'infinity' ? "Moy: --:--" : "Proj: --:--";
                 
                 card.innerHTML = `
                     <div class="runner-header">
                         <input type="text" class="runner-name" value="${r.name}" onchange="updateRunnerName(${r.id}, this.value)">
-                        <div class="runner-proj" id="proj-${r.id}">Proj: --:--</div>
+                        <div class="runner-proj" id="proj-${r.id}">${projText}</div>
                     </div>
                     <button class="split-btn" id="btn-split-${r.id}" onclick="recordSplit(${r.id})" ${isRunning ? "" : "disabled"}>
                         SPLIT
@@ -425,24 +429,46 @@
             }
         }
 
+        function ensureGridCapacity(r) {
+            let gridContainer = document.getElementById(`grid-${r.id}`);
+            if (!gridContainer) return;
+
+            let target = targetDistConfig.value === 'infinity'
+                ? r.distanceCovered + 2000
+                : parseInt(targetDistConfig.value);
+
+            let existingCards = gridContainer.querySelectorAll('.mini-card');
+            let maxDist = 0;
+            if (existingCards.length > 0) {
+                 let lastCard = existingCards[existingCards.length - 1];
+                 maxDist = parseInt(lastCard.id.split('-')[2]);
+            }
+
+            if (targetDistConfig.value !== 'infinity' && maxDist > target) {
+                gridContainer.innerHTML = '';
+                maxDist = 0;
+            }
+
+            for(let dist = maxDist + 200; dist <= target; dist += 200) {
+                gridContainer.insertAdjacentHTML('beforeend', `
+                    <div class="mini-card" id="card-${r.id}-${dist}">
+                        <span class="m-dist">${dist}</span>
+                        <span class="m-pace" id="pace-${r.id}-${dist}">0:00</span>
+                    </div>
+                `);
+            }
+        }
+
         function buildAllGrids() {
-            let target = parseInt(targetDistConfig.value);
             cachedPaceStrings = {};
-            
             runners.forEach(r => {
                 let gridContainer = document.getElementById(`grid-${r.id}`);
-                if (!gridContainer) return;
-                
+                if (gridContainer) {
                 gridContainer.innerHTML = '';
-                for(let dist = 200; dist <= target; dist += 200) {
-                    gridContainer.innerHTML += `
-                        <div class="mini-card" id="card-${r.id}-${dist}">
-                            <span class="m-dist">${dist}</span>
-                            <span class="m-pace" id="pace-${r.id}-${dist}">0:00</span>
-                        </div>
-                    `;
-                }
+                    ensureGridCapacity(r);
                 updateGridVisuals(r.id);
+                    updateProjection(r.id, elapsedTime, r.distanceCovered);
+                }
             });
         }
 
@@ -450,7 +476,10 @@
             let r = runners.find(x => x.id === runnerId);
             if (!r) return;
             
-            let target = parseInt(targetDistConfig.value);
+            let target = targetDistConfig.value === 'infinity'
+                ? r.distanceCovered + 2000
+                : parseInt(targetDistConfig.value);
+
             let splitDist = parseInt(splitDistConfig.value);
             let nextTargetDist = r.distanceCovered + splitDist;
 
@@ -469,11 +498,15 @@
         }
 
         function updateAllPaces(timeMs) {
-            let target = parseInt(targetDistConfig.value);
-            
             runners.forEach(r => {
+                let target = targetDistConfig.value === 'infinity'
+                    ? r.distanceCovered + 2000
+                    : parseInt(targetDistConfig.value);
+
                 for(let dist = 200; dist <= target; dist += 200) {
-                    if (dist > r.distanceCovered) {
+                    // C'est ici que la magie opère !
+                    // J'ai enlevé la restriction "if (dist > r.distanceCovered)"
+                    // Maintenant, TOUTES les cases (même les anciennes) continuent de se mettre à jour en continu.
                         let newHtml = calculatePace(timeMs, dist).html;
                         let cacheKey = `${r.id}-${dist}`;
                         
@@ -485,16 +518,27 @@
                             }
                         }
                     }
-                }
             });
         }
 
         function updateProjection(runnerId, currentTotalTime, currentTotalDist) {
             let r = runners.find(x => x.id === runnerId);
-            let targetDist = parseInt(targetDistConfig.value);
             let projElement = document.getElementById(`proj-${r.id}`);
-            
             if (!projElement) return;
+
+            if (targetDistConfig.value === 'infinity') {
+                if (currentTotalDist === 0) {
+                    projElement.innerText = "Moy: --:--";
+                } else {
+                    let avgPace = calculatePace(currentTotalTime, currentTotalDist).text;
+                    projElement.innerText = `Moy: ${avgPace}`;
+                }
+                projElement.style.color = "var(--text-main)";
+                projElement.style.backgroundColor = "rgba(16, 185, 129, 0.2)";
+                return;
+            }
+
+            let targetDist = parseInt(targetDistConfig.value);
 
             if (currentTotalDist >= targetDist) {
                 projElement.innerText = "Terminé";
@@ -574,6 +618,7 @@
                 totalTime: formatTime(currentTotalTime)
             });
             
+            ensureGridCapacity(r);
             updateProjection(r.id, currentTotalTime, r.distanceCovered);
             updateGridVisuals(r.id); 
 
@@ -612,7 +657,8 @@
                 
                 let projElement = document.getElementById(`proj-${r.id}`);
                 if (projElement) {
-                    projElement.innerText = "Proj: --:--";
+                    let projText = targetDistConfig.value === 'infinity' ? "Moy: --:--" : "Proj: --:--";
+                    projElement.innerText = projText;
                     projElement.style.color = "var(--accent)";
                     projElement.style.backgroundColor = "rgba(16, 185, 129, 0.1)";
                 }
@@ -625,23 +671,13 @@
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
 
-        // Nouvelle fonction CSV : Sépare chaque coureur dans ses propres colonnes
-        function exportCSV() {
-            if (recordedSplits.length === 0) {
-                alert("Aucun tour enregistré.");
-                return;
-            }
-            
-            // Trouve tous les coureurs qui ont enregistré au moins un split
+        function generateCsvContent() {
             let activeRunners = runners.filter(r => r.splitCount > 0);
             if (activeRunners.length === 0) activeRunners = runners;
 
-            // Trouve le nombre maximum de splits parmi tous les coureurs
             let maxSplits = Math.max(...activeRunners.map(r => r.splitCount));
+            let csvContent = "\uFEFF";
 
-            let csvContent = "\uFEFF"; // Force Excel à lire en UTF-8
-
-            // Construction de la ligne d'en-tête (Ligne 1)
             let headers = ["Split #"];
             activeRunners.forEach(r => {
                 headers.push(`"${r.name} - Dist. (m)"`);
@@ -651,45 +687,47 @@
             });
             csvContent += headers.join(",") + "\n";
 
-            // Construction des données ligne par ligne (Ligne 2 à maxSplits)
             for (let i = 1; i <= maxSplits; i++) {
-                let row = [i]; // Numéro du split
-                
+                let row = [i];
                 activeRunners.forEach(r => {
-                    // Cherche si ce coureur a enregistré un split à ce numéro "i"
                     let split = recordedSplits.find(s => s.runnerName === r.name && s.lap === i);
-                    
                     if (split) {
                         row.push(split.distance);
                         row.push(split.lapTime);
                         row.push(split.pace);
                         row.push(split.totalTime);
                     } else {
-                        // S'il n'a pas (encore) fait ce split, on laisse les cellules vides
-                        row.push("");
-                        row.push("");
-                        row.push("");
-                        row.push("");
+                        row.push(""); row.push(""); row.push(""); row.push("");
                     }
                 });
-                
                 csvContent += row.join(",") + "\n";
             }
+            return csvContent;
+        }
 
-            // Génération et téléchargement
-            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            
-            const link = document.createElement("a");
-            link.setAttribute("href", url);
-            
+        function handleExport() {
+            if (recordedSplits.length === 0) {
+                alert("Aucun tour enregistré.");
+                return;
+            }
+
+            const csv = generateCsvContent();
             let date = new Date().toISOString().split('T')[0];
-            link.setAttribute("download", `splits_equipe_colonnes_${date}.csv`);
-            
+            const fileName = `splits_equipe_${date}.csv`;
+
+            if (window.Android && window.Android.downloadCsv) {
+                window.Android.downloadCsv(csv, fileName);
+            } else {
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.setAttribute("href", url);
+                link.setAttribute("download", fileName);
             link.style.visibility = 'hidden';
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+        }
         }
 
         addRunner();
